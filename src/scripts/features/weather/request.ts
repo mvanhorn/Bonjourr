@@ -14,7 +14,7 @@ export async function weatherCacheControl(data: Weather, lastWeather?: LastWeath
     handleForecastDisplay(data.forecast)
 
     if (!lastWeather) {
-        firstStartWeather(data)
+        await firstStartWeather(data)
         return
     }
 
@@ -59,13 +59,30 @@ export async function requestNewWeather(data: Weather, lastWeather?: LastWeather
         url.searchParams.set('query', q)
     }
 
-    const response = await fetch(url)
+    let json: Partial<SimpleWeather> | undefined
 
-    if (response.status !== 200) {
-        throw new Error('Cannot get weather')
+    try {
+        const response = await fetch(url)
+
+        if (response.status !== 200) {
+            return undefined
+        }
+
+        json = await response.json()
+    } catch {
+        return undefined
     }
 
-    const json: SimpleWeather = await response?.json()
+    if (
+        !json?.now ||
+        typeof json.now.temp !== 'number' ||
+        typeof json.now.feels !== 'number' ||
+        typeof json.now.description !== 'string' ||
+        json.now.description.length === 0 ||
+        typeof json.now.icon !== 'string'
+    ) {
+        return undefined
+    }
 
     let [sunset, sunrise] = [0, 0]
     const { temp, feels } = json.now
@@ -74,20 +91,18 @@ export async function requestNewWeather(data: Weather, lastWeather?: LastWeather
     let forecastedHigh = lastWeather?.forecasted_high ?? -273.15
     let forecastedTimestamp = lastWeather?.forecasted_timestamp ?? 0
 
-    if (json.daily) {
+    if (Array.isArray(json.daily)) {
         const [today, tomorrow] = json.daily
         const date = new Date()
+        const forecast = date.getHours() > getSunsetHour() ? tomorrow : today
 
-        if (date.getHours() > getSunsetHour()) {
-            forecastedHigh = tomorrow.high
-            forecastedTimestamp = new Date(tomorrow.time).getTime()
-        } else {
-            forecastedHigh = today.high
-            forecastedTimestamp = new Date(today.time).getTime()
+        if (forecast && typeof forecast.high === 'number' && typeof forecast.time === 'string') {
+            forecastedHigh = forecast.high
+            forecastedTimestamp = new Date(forecast.time).getTime()
         }
     }
 
-    if (json.sun) {
+    if (Array.isArray(json.sun?.rise) && Array.isArray(json.sun?.set)) {
         const [rh, rm] = json.sun.rise
         const [sh, sm] = json.sun.set
         const date = new Date()
@@ -111,13 +126,15 @@ export async function requestNewWeather(data: Weather, lastWeather?: LastWeather
         sunrise,
         sunset,
         temp,
-        link: json.meta.url ?? '',
-        approximation: {
-            ccode: json?.geo?.country,
-            city: json?.geo?.city,
-            lat: json?.geo?.lat,
-            lon: json?.geo?.lon,
-        },
+        link: json.meta?.url ?? '',
+        approximation: json.geo
+            ? {
+                ccode: json.geo.country,
+                city: json.geo.city,
+                lat: json.geo.lat,
+                lon: json.geo.lon,
+            }
+            : undefined,
     }
 }
 
